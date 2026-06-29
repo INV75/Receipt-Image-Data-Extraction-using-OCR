@@ -1,107 +1,110 @@
-import numpy as np
 import cv2
-import matplotlib.pyplot as plt
+import numpy as np
+import pytesseract
+import os
+import sys
 
-from skimage.filters import threshold_local
-from PIL import Image
+# ==========================================
+# CONFIGURATION
+# ==========================================
+# Path to your Tesseract installation
+TESSERACT_PATH = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 
-img = Image.open(r'C:\Users\Lenovo\Pictures\DIP_Project\DM.jpeg')
-img.thumbnail((800, 800), Image.Resampling.LANCZOS)
+# Your file path
+IMAGE_PATH = r'C:\Users\Lenovo\Downloads\AF1 Receipt.jpeg'
 
-import matplotlib.pyplot as plt
-from PIL import Image
+# Safety Check: Verify Tesseract exists
+if not os.path.exists(TESSERACT_PATH):
+    print("---------------------------------------------------------")
+    print("❌ CRITICAL ERROR: Tesseract OCR is not installed or the path is wrong.")
+    print(f"Python looked for it here: {TESSERACT_PATH}")
+    print("---------------------------------------------------------")
+    sys.exit(1)
 
-# Open the image
-img = Image.open(r'C:\Users\Lenovo\Pictures\DIP_Project\DM.jpeg')
-plt.axis('off')  # Hide axes
-plt.imshow(img)
-plt.show()
+pytesseract.pytesseract.tesseract_cmd = TESSERACT_PATH
 
+# ==========================================
+# HELPER FUNCTIONS
+# ==========================================
+def preprocess_for_ocr(image):
+    """
+    Prepares a receipt image for OCR without aggressive warping.
+    Uses scaling and contrast enhancement.
+    """
+    # 1. Scale up the image (Tesseract reads larger text much better)
+    # We scale it up by 2x using cubic interpolation for smoothness
+    scaled = cv2.resize(image, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
 
-def opencv_resize(image, ratio):
-    width = int(image.shape[1] * ratio)
-    height = int(image.shape[0] * ratio)
-    dim = (width, height)
-    return cv2.resize(image, dim, interpolation = cv2.INTER_AREA)
+    # 2. Convert to Grayscale
+    gray = cv2.cvtColor(scaled, cv2.COLOR_BGR2GRAY)
 
-def plot_rgb(image):
-    plt.figure(figsize=(16,10))
-    return plt.imshow(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+    # 3. Apply CLAHE (Contrast Limited Adaptive Histogram Equalization)
+    # This specifically fixes uneven lighting/shadows on receipts without blowing out the text
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    contrast_enhanced = clahe.apply(gray)
 
+    # 4. Slight Gaussian Blur to remove background noise (grain)
+    # Keeping the kernel small (3x3) so we don't blur the text itself
+    blurred = cv2.GaussianBlur(contrast_enhanced, (3, 3), 0)
 
+    # Note: Modern Tesseract (v4/v5) uses LSTM neural networks that actually perform 
+    # better on clean grayscale images rather than harshly binarized (black and white) images.
+    # Therefore, we skip the harsh adaptiveThresholding here.
+    
+    return blurred
 
-def plot_gray(image):
-    plt.figure(figsize=(16,10))
-    return plt.imshow(image, cmap='Greys_r')
+# ==========================================
+# MAIN PIPELINE
+# ==========================================
+def main():
+    print(f"\nLoading image from: {IMAGE_PATH}")
+    
+    if not os.path.exists(IMAGE_PATH):
+        print(f"❌ Error: Could not find the image at {IMAGE_PATH}.")
+        return
 
+    # Load the image
+    image = cv2.imread(IMAGE_PATH)
+    if image is None:
+        print("❌ Error: Image could not be loaded by OpenCV. Check the file.")
+        return
 
+    print("Enhancing image and extracting text... (This may take a moment)")
+    
+    # Preprocess the image
+    processed_image = preprocess_for_ocr(image)
 
-image = cv2.imread(r'C:\Users\Lenovo\Pictures\DIP_Project\DM.jpeg')
-# Downscale image as finding receipt contour is more efficient on a small image
-resize_ratio = 500 / image.shape[0]
-original = image.copy()
-image = opencv_resize(image, resize_ratio)
-
-gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-plot_gray(gray)
-
-
-
-# Display the image using matplotlib
-#plt.imshow(gray)
-#plt.axis('off')  # Hide axes
-#plt.show()
-
-blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-plot_gray(blurred)
-
-plt.imshow(blurred)
-plt.show()
-
-rectKernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
-dilated = cv2.dilate(blurred, rectKernel)
-plot_gray(dilated)
-
-plt.imshow(dilated)
-plt.show()
-
-edged = cv2.Canny(dilated, 100, 200, apertureSize=3)
-plot_gray(edged)
-
-plt.imshow(edged)
-plt.show()
-
-contours, hierarchy = cv2.findContours(edged, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-image_with_contours = cv2.drawContours(image.copy(), contours, -1, (0,255,0), 3)
-plot_rgb(image_with_contours)
-
-plt.imshow(image_with_contours)
-plt.show()
-
-largest_contours = sorted(contours, key = cv2.contourArea, reverse = True)[:10]
-image_with_largest_contours = cv2.drawContours(image.copy(), largest_contours, -1, (0,255,0), 3)
-plot_rgb(image_with_largest_contours)
-
-plt.imshow(image_with_largest_contours)
-plt.show()
-
-def approximate_contour(contour):
-    peri = cv2.arcLength(contour, True)
-    return cv2.approxPolyDP(contour, 0.032 * peri, True)
-
-def get_receipt_contour(contours):    
-
-    for c in contours:
-        approx = approximate_contour(c)
-      
-        if len(approx) == 4:
-            return approx
+    # Tesseract Configuration:
+    # --oem 3 : Use the default Neural Net (LSTM) engine
+    # --psm 4 : Assume a single column of text of variable sizes (Best for Receipts/Invoices)
+    custom_config = r'--oem 3 --psm 4'
+    
+    try:
+        # Extract text
+        extracted_text = pytesseract.image_to_string(processed_image, config=custom_config)
+    except Exception as e:
+        print(f"❌ Error during OCR execution: {e}")
+        return
+    
+    # Clean up the text (remove excessive blank lines)
+    # This splits the text by lines, removes entirely blank lines, and joins it back together
+    cleaned_lines = [line.strip() for line in extracted_text.splitlines() if line.strip()]
+    final_text = "\n".join(cleaned_lines)
+    
+    # Generate and save the clean .txt file
+    output_dir = os.path.dirname(IMAGE_PATH)
+    base_name = os.path.basename(IMAGE_PATH).split('.')[0]
+    output_file = os.path.join(output_dir, f"{base_name}_Text.txt")
+    
+    with open(output_file, "w", encoding="utf-8") as f:
+        f.write(final_text)
         
-        get_receipt_contour(largest_contours)
+    print("\n--- DONE ---")
+    print(f"✅ Successfully generated a clean text file at: {output_file}")
+    
+    # Print a preview to the terminal
+    print("\n--- TEXT PREVIEW ---")
+    print(final_text[:500] + "\n... [TRUNCATED] ...")
 
-
-
-#receipt_contour = get_receipt_contour(largest_contours)
-#image_with_receipt_contour = cv2.drawContours(image.copy(), [receipt_contour], -1, (0, 255, 0), 2)
-#plot_rgb(image_with_receipt_contour)
-
+if __name__ == "__main__":
+    main()
